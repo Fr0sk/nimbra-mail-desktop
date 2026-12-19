@@ -58,6 +58,8 @@ when a newer fork release appears.
 
 ## Notes
 
+- `main` is a build harness, not a mirror of upstream. Don't use GitHub's **Sync fork**
+  button on it; the workflow reads upstream's tags itself.
 - Scheduled workflows in a fork are off until enabled, and GitHub disables them after 60
   days without repository activity. **Run workflow** still works.
 - The public key in `src/update.rs` is safe to publish: it only verifies signatures. The
