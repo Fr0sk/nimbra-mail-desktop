@@ -34,7 +34,7 @@ index 7463271..6e73573 100644
      if SHOWN.with(Cell::get) {
          return;
 diff --git a/src/tray_windows.rs b/src/tray_windows.rs
-index 169e9cb..09b6587 100644
+index 169e9cb..7cbfead 100644
 --- a/src/tray_windows.rs
 +++ b/src/tray_windows.rs
 @@ -6,17 +6,22 @@
@@ -109,7 +109,7 @@ index 169e9cb..09b6587 100644
 -        let _ = DestroyWindow(window);
 +    if let Some(icon) = ICON.with(|current| current.borrow_mut().take()) {
 +        // SAFETY: ours, and no longer in the tray.
-+        unsafe { let _ = DestroyIcon(icon) };
++        unsafe { let _ = DestroyIcon(icon); }
      }
  }
  
@@ -149,11 +149,11 @@ index 169e9cb..09b6587 100644
 +    if changed {
 +        if let Some(old) = ICON.with(|current| current.replace(Some(icon))) {
 +            // SAFETY: ours, and the shell has the new one.
-+            unsafe { let _ = DestroyIcon(old) };
++            unsafe { let _ = DestroyIcon(old); }
 +        }
 +    } else {
 +        // SAFETY: never shown, so ours to destroy.
-+        unsafe { let _ = DestroyIcon(icon) };
++        unsafe { let _ = DestroyIcon(icon); }
 +    }
 +}
 +
@@ -359,7 +359,7 @@ index 169e9cb..09b6587 100644
 +    let color = unsafe { CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0) }.ok()?;
 +    if bits.is_null() {
 +        // SAFETY: the bitmap was made, and nothing uses it.
-+        unsafe { let _ = DeleteObject(color.into()) };
++        unsafe { let _ = DeleteObject(color.into()); }
 +        return None;
 +    }
 +    // SAFETY: exactly the DIB's pixels, which live until the bitmap is deleted below.
