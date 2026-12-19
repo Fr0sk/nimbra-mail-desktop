@@ -31,10 +31,11 @@ pub fn set_badge(count: u32) {
     }
 }
 
-/// On the taskbar button (`taskbar`).
+/// On the taskbar button (`taskbar`) and the tray icon (`tray`).
 #[cfg(target_os = "windows")]
 pub fn set_badge(count: u32) {
     crate::taskbar::set_badge(count);
+    crate::tray::set_badge(count);
 }
 
 /// On the launcher's icon (`freedesktop`).

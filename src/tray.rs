@@ -137,6 +137,13 @@ pub fn available() -> bool {
     SHOWN.with(Cell::get) || platform::available()
 }
 
+/// Shows `count` on the tray icon, or nothing for zero (Windows). The Mac's menu bar icon
+/// and Linux's tray stay as they are.
+#[cfg(target_os = "windows")]
+pub fn set_badge(count: u32) {
+    platform::set_badge(count);
+}
+
 fn show_icon() {
     if SHOWN.with(Cell::get) {
         return;
