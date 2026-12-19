@@ -14,3 +14,7 @@ CLAUDE.md
 
 # Local Cargo config (scripts/local-core.sh on)
 .cargo/config.toml
+
+# Fork update key: the private half never goes in the repo
+fork-key.pem
+update-key.pem

@@ -1,0 +1,229 @@
+name: Fork release
+
+# Checks the newest stable release of nimbra-mail/desktop, applies the tray badge patch to
+# that tag, builds the Windows installer, signs a fork update manifest, and publishes it as
+# a release here. Nimbra builds made by this workflow check this fork's manifest.
+#
+# Setup, once:
+#   - Actions enabled for this fork (Settings > Actions).
+#   - Variable FORK_UPDATE_PUBLIC_KEY: the 64 hex characters of the update key's public half.
+#   - Secret FORK_UPDATE_KEY: the matching Ed25519 private key, in PEM.
+# See FORK.md.
+
+on:
+  schedule:
+    # Hourly. GitHub may start scheduled jobs late; this only decides how quickly a new
+    # upstream release is noticed, not whether it is built.
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Upstream tag to build (leave empty for the newest release)
+        required: false
+        type: string
+      build_only:
+        description: Build without publishing a release
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Find the newest upstream release
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.latest.outputs.tag }}
+      build: ${{ steps.latest.outputs.build }}
+    steps:
+      - id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_INPUT: ${{ github.event.inputs.tag }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          tag="$TAG_INPUT"
+          if [ -z "$tag" ]; then
+            tag=$(gh api repos/nimbra-mail/desktop/releases/latest --jq .tag_name)
+          fi
+          test -n "$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" = "workflow_dispatch" ] || [ -n "$TAG_INPUT" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          elif gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Build the Windows installer
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop
+        shell: pwsh
+    steps:
+      # The patch is made against LF files; the runner's default CRLF checkout would stop
+      # it applying.
+      - name: Keep line endings
+        working-directory: .
+        run: git config --global core.autocrlf false
+
+      - name: Check out this fork
+        uses: actions/checkout@v4
+        with:
+          path: fork
+
+      - name: Check out the upstream release
+        uses: actions/checkout@v4
+        with:
+          repository: nimbra-mail/desktop
+          ref: ${{ needs.check.outputs.tag }}
+          path: desktop
+
+      - name: Apply the tray badge
+        shell: bash
+        run: git apply --verbose ../fork/patches/tray-badge.patch
+
+      - name: Point the updater at this fork
+        env:
+          FORK_UPDATE_PUBLIC_KEY: ${{ vars.FORK_UPDATE_PUBLIC_KEY }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: python ../fork/scripts/inject_update_key.py src/update.rs
+
+      # Cargo builds GPUI's patched crates from third_party/gpui: GPUI 0.3.0 from crates.io
+      # plus patches/gpui.patch.
+      - name: Make the patched GPUI
+        shell: bash
+        run: scripts/gpui-patch.sh sync
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+
+      # OpenSSL for the encrypted store's SQLCipher is built from source (vendored-openssl):
+      # it takes the MSVC tools and NASM.
+      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: ilammy/setup-nasm@v1
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+
+      - name: Build
+        env:
+          # The C runtime built in, so nimbra.exe needs no Visual C++ Redistributable.
+          RUSTFLAGS: -C target-feature=+crt-static
+          # The app checks this feed for newer versions. The fork's release job writes it.
+          NIMBRA_UPDATE_FEED: https://github.com/${{ github.repository }}/releases/latest/download/latest-windows.json
+          # Optional: the fork's own OAuth clients and usage-count key, if set as secrets.
+          NIMBRA_BUILTIN_GOOGLE_CLIENT_ID: ${{ secrets.NIMBRA_GOOGLE_CLIENT_ID }}
+          NIMBRA_BUILTIN_GOOGLE_CLIENT_SECRET: ${{ secrets.NIMBRA_GOOGLE_CLIENT_SECRET }}
+          NIMBRA_BUILTIN_MICROSOFT_CLIENT_ID: ${{ secrets.NIMBRA_MICROSOFT_CLIENT_ID }}
+          NIMBRA_POSTHOG_KEY: ${{ secrets.NIMBRA_POSTHOG_KEY }}
+        run: cargo build --release --features vendored-openssl
+
+      - name: Get the WebView2 setup
+        run: |
+          New-Item -ItemType Directory -Force target\installer-input | Out-Null
+          Copy-Item target\release\nimbra.exe target\installer-input\
+          Copy-Item target\release\nimbra-mcp.exe target\installer-input\
+          $setup = 'target\installer-input\MicrosoftEdgeWebview2Setup.exe'
+          Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $setup
+          # Only Microsoft's own, validly signed file goes into the installer.
+          $signature = Get-AuthenticodeSignature $setup
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+            throw "The WebView2 setup is not signed by Microsoft: $($signature.Status) $($signature.SignerCertificate.Subject)"
+          }
+
+      - name: Build the installer
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+          }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          & $iscc "/DAppVersion=$version" "/DSourceDir=$PWD\target\installer-input" windows\installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nimbra-windows-setup
+          path: desktop/target/installer/Nimbra-Setup-*.exe
+          if-no-files-found: error
+
+  release:
+    name: Publish the fork release
+    needs: [check, build]
+    if: needs.check.outputs.build == 'true' && github.event.inputs.build_only != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: nimbra-windows-setup
+          path: setup
+
+      - name: Sign the update and publish it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+          KEY: ${{ secrets.FORK_UPDATE_KEY }}
+          PUBLIC: ${{ vars.FORK_UPDATE_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          file="setup/Nimbra-Setup-$version.exe"
+          test -f "$file" || { echo "::error::No installer for $version"; ls setup; exit 1; }
+          test -n "$KEY" || { echo "::error::Set the FORK_UPDATE_KEY secret"; exit 1; }
+          test -n "$PUBLIC" || { echo "::error::Set the FORK_UPDATE_PUBLIC_KEY variable"; exit 1; }
+
+          umask 077
+          key="$RUNNER_TEMP/update-key.pem"
+          printf '%s\n' "$KEY" > "$key"
+          derived=$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | xxd -p -c 64)
+          public=$(printf '%s' "$PUBLIC" | tr 'A-F' 'a-f')
+          if [ "$derived" != "$public" ]; then
+            echo "::error::FORK_UPDATE_PUBLIC_KEY does not match FORK_UPDATE_KEY"
+            exit 1
+          fi
+
+          sha=$(sha256sum "$file" | cut -d' ' -f1)
+          # What src/update_windows.rs checks (`signed_text`).
+          printf 'nimbra-windows-update\nversion=%s\nsha256=%s\n' "$version" "$sha" > signed.txt
+          openssl pkeyutl -sign -rawin -inkey "$key" -in signed.txt -out signature.bin
+          rm -f "$key"
+
+          base="https://github.com/${GITHUB_REPOSITORY}/releases"
+          jq -n \
+            --arg version "$version" \
+            --arg url "$base/download/$TAG/Nimbra-Setup-$version.exe" \
+            --arg sha256 "$sha" \
+            --arg notes "$base/tag/$TAG" \
+            --arg signature "$(base64 -w0 signature.bin)" \
+            '{version: $version, url: $url, sha256: $sha256, notes: $notes, signature: $signature}' \
+            > latest-windows.json
+          cat latest-windows.json
+
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$file" latest-windows.json -R "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --latest
+          else
+            gh release create "$TAG" "$file" latest-windows.json \
+              -R "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Nimbra $version (fork)" \
+              --notes "Fork build of Nimbra $version with the unread count on the tray icon." \
+              --latest
+          fi
