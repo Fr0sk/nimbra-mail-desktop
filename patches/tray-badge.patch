@@ -34,7 +34,7 @@ index 7463271..6e73573 100644
      if SHOWN.with(Cell::get) {
          return;
 diff --git a/src/tray_windows.rs b/src/tray_windows.rs
-index 169e9cb..7cbfead 100644
+index 169e9cb..50007a4 100644
 --- a/src/tray_windows.rs
 +++ b/src/tray_windows.rs
 @@ -6,17 +6,22 @@
@@ -78,7 +78,7 @@ index 169e9cb..7cbfead 100644
  }
  
  /// Shows the icon. False when Windows would not take it.
-@@ -100,19 +109,22 @@ pub fn install(labels: Labels) -> bool {
+@@ -100,19 +109,24 @@ pub fn install(labels: Labels) -> bool {
  /// Takes the icon away, with its window.
  pub fn remove() {
      let window = HWND(WINDOW.with(|w| w.replace(0)) as *mut _);
@@ -109,11 +109,13 @@ index 169e9cb..7cbfead 100644
 -        let _ = DestroyWindow(window);
 +    if let Some(icon) = ICON.with(|current| current.borrow_mut().take()) {
 +        // SAFETY: ours, and no longer in the tray.
-+        unsafe { let _ = DestroyIcon(icon); }
++        unsafe {
++            let _ = DestroyIcon(icon);
++        }
      }
  }
  
-@@ -121,27 +133,83 @@ pub fn available() -> bool {
+@@ -121,27 +135,87 @@ pub fn available() -> bool {
      true
  }
  
@@ -149,11 +151,15 @@ index 169e9cb..7cbfead 100644
 +    if changed {
 +        if let Some(old) = ICON.with(|current| current.replace(Some(icon))) {
 +            // SAFETY: ours, and the shell has the new one.
-+            unsafe { let _ = DestroyIcon(old); }
++            unsafe {
++                let _ = DestroyIcon(old);
++            }
 +        }
 +    } else {
 +        // SAFETY: never shown, so ours to destroy.
-+        unsafe { let _ = DestroyIcon(icon); }
++        unsafe {
++            let _ = DestroyIcon(icon);
++        }
 +    }
 +}
 +
@@ -201,7 +207,7 @@ index 169e9cb..7cbfead 100644
          // Version 4: the icon's window hears of clicks as WM_CONTEXTMENU and the like.
          let _ = Shell_NotifyIconW(NIM_SETVERSION, &data);
      }
-@@ -169,6 +237,206 @@ unsafe fn app_icon() -> HICON {
+@@ -169,6 +243,204 @@ unsafe fn app_icon() -> HICON {
      }
  }
  
@@ -280,12 +286,10 @@ index 169e9cb..7cbfead 100644
 +fn draw_count(canvas: &mut image::RgbaImage, text: &str, center: f32, radius: f32) {
 +    let digits = text.chars().count() as f32;
 +    let diameter = radius * 2.0;
-+    let scale = ((diameter * 0.55 / 5.0)
-+        .min(diameter * 0.8 / (3.0 * digits + (digits - 1.0))))
-+    .floor()
-+    .max(1.0) as i32;
-+    let width = 3 * scale * text.chars().count() as i32
-+        + (text.chars().count() as i32 - 1) * scale;
++    let scale = ((diameter * 0.55 / 5.0).min(diameter * 0.8 / (3.0 * digits + (digits - 1.0))))
++        .floor()
++        .max(1.0) as i32;
++    let width = 3 * scale * text.chars().count() as i32 + (text.chars().count() as i32 - 1) * scale;
 +    let height = 5 * scale;
 +    let left = (center - width as f32 / 2.0).round() as i32;
 +    let top = (center - height as f32 / 2.0).round() as i32;
@@ -356,18 +360,18 @@ index 169e9cb..7cbfead 100644
 +    };
 +    let mut bits = std::ptr::null_mut();
 +    // SAFETY: a DIB section of our own; Windows gives its pixels in `bits`.
-+    let color = unsafe { CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0) }.ok()?;
++    let color =
++        unsafe { CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0) }.ok()?;
 +    if bits.is_null() {
 +        // SAFETY: the bitmap was made, and nothing uses it.
-+        unsafe { let _ = DeleteObject(color.into()); }
++        unsafe {
++            let _ = DeleteObject(color.into());
++        }
 +        return None;
 +    }
 +    // SAFETY: exactly the DIB's pixels, which live until the bitmap is deleted below.
 +    let pixels = unsafe {
-+        std::slice::from_raw_parts_mut(
-+            bits.cast::<u8>(),
-+            (width as usize) * (height as usize) * 4,
-+        )
++        std::slice::from_raw_parts_mut(bits.cast::<u8>(), (width as usize) * (height as usize) * 4)
 +    };
 +    for (index, pixel) in picture.pixels().enumerate() {
 +        pixels[index * 4] = pixel[2];
