@@ -1,3 +1,7 @@
+> [!NOTE]
+> **Archived Fork:** This repository was created to implement Windows tray icon notification counts for Nimbra Mail Desktop. Since this feature is now supported upstream in [nimbra-mail/desktop](https://github.com/nimbra-mail/desktop), this fork is no longer needed and has been archived.
+
+
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/icon-dark.png" />
